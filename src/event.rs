@@ -318,6 +318,28 @@ pub enum WindowEvent {
         phase: TouchPhase,
     },
 
+    /// The un-collapsed phase of a macOS trackpad scroll, emitted alongside
+    /// [`Self::MouseWheel`] for every trackpad scroll event.
+    ///
+    /// [`Self::MouseWheel`]'s [`TouchPhase`] flattens the OS's distinct
+    /// gesture and momentum phases together — gesture-moved and momentum-moved
+    /// both become [`TouchPhase::Moved`], gesture-end and momentum-end both
+    /// become [`TouchPhase::Ended`] — which loses the distinction a kinetic
+    /// scroll controller needs to synthesise its own fling + rubber-band. This
+    /// event carries the phase un-collapsed (see [`ScrollMomentumPhase`]) so a
+    /// consumer can launch a fling off the real finger lift and ignore the
+    /// doubled OS momentum deltas.
+    ///
+    /// ## Platform-specific
+    ///
+    /// - Only available on **macOS**. Never emitted elsewhere (on other
+    ///   platforms either the OS supplies momentum already, or a kinetic
+    ///   controller infers the lift from a gap in scroll events).
+    ScrollMomentumPhase {
+        device_id: DeviceId,
+        phase: ScrollMomentumPhase,
+    },
+
     /// Double tap gesture.
     ///
     /// On a Mac, smart magnification is triggered by a double tap with two fingers
@@ -822,6 +844,34 @@ pub enum TouchPhase {
     Moved,
     Ended,
     Cancelled,
+}
+
+/// The phase of a macOS trackpad scroll, distinguishing a finger-driven
+/// gesture from the OS-synthesised momentum coast that follows the lift.
+///
+/// Carried by [`WindowEvent::ScrollMomentumPhase`]. macOS reports two parallel
+/// phase tracks on an `NSEvent` scroll — `phase` (the fingers) and
+/// `momentumPhase` (the coast) — which winit otherwise collapses into a single
+/// [`TouchPhase`] on [`WindowEvent::MouseWheel`]. This enum keeps them apart so
+/// a kinetic-scroll controller can tell a real gesture delta from a momentum
+/// delta and fling off the precise finger lift.
+#[derive(Debug, Hash, PartialEq, Eq, Clone, Copy)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum ScrollMomentumPhase {
+    /// Fingers on the trackpad, actively scrolling (`NSEvent.phase` is
+    /// began/changed/stationary/may-begin). Apply the delta and track velocity.
+    Gesture,
+    /// Fingers lifted — the precise end of the user gesture (`NSEvent.phase` is
+    /// ended/cancelled). The exact moment to launch a fling from the tracked
+    /// velocity.
+    GestureEnded,
+    /// OS momentum coast after the lift (`NSEvent.momentumPhase` is
+    /// began/changed/stationary/may-begin). A consumer synthesising its own
+    /// fling should DROP these deltas to avoid double-applying the coast.
+    Momentum,
+    /// The momentum coast finished (`NSEvent.momentumPhase` is
+    /// ended/cancelled).
+    MomentumEnded,
 }
 
 /// Represents a touch event

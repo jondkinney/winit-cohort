@@ -26,8 +26,8 @@ use super::window::WinitWindow;
 use super::DEVICE_ID;
 use crate::dpi::{LogicalPosition, LogicalSize};
 use crate::event::{
-    DeviceEvent, ElementState, Ime, KeyEvent, Modifiers, MouseButton, MouseScrollDelta, TouchPhase,
-    WindowEvent,
+    DeviceEvent, ElementState, Ime, KeyEvent, Modifiers, MouseButton, MouseScrollDelta,
+    ScrollMomentumPhase, TouchPhase, WindowEvent,
 };
 use crate::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
 use crate::platform::macos::OptionAsAlt;
@@ -690,6 +690,46 @@ declare_class!(
                 },
             };
 
+            // The same scroll carries an un-collapsed phase too: `momentumPhase`
+            // (the OS coast after the lift) takes priority over `phase` (the
+            // fingers), and the two are mutually exclusive. Surface it as a
+            // separate event so a kinetic-scroll controller can fling off the
+            // real lift and drop the doubled momentum deltas — the `phase` above
+            // flattens both tracks into one `TouchPhase` and loses that. A plain
+            // mouse wheel reports neither track (both `None`), so emit nothing
+            // and let the consumer's wheel path handle it.
+            //
+            // The `!= None` and `Ended | Cancelled` arms are exact-equality
+            // comparisons / or-patterns (NSEventPhase is a bitflags newtype, but
+            // these match the *whole* value, not a bit subset). That's correct
+            // because AppKit delivers exactly one phase bit at a time — the same
+            // assumption the collapsed `phase` match above and `magnify` rely on.
+            // Do NOT rewrite these as `.contains(...)`: it would change the
+            // semantics (and `.contains(None)` is vacuously true for every
+            // value), silently misrouting events.
+            #[allow(non_upper_case_globals)]
+            let scroll_momentum_phase = {
+                let momentum = unsafe { event.momentumPhase() };
+                let touch = unsafe { event.phase() };
+                if momentum != NSEventPhase::None {
+                    Some(match momentum {
+                        NSEventPhase::Ended | NSEventPhase::Cancelled => {
+                            ScrollMomentumPhase::MomentumEnded
+                        }
+                        _ => ScrollMomentumPhase::Momentum,
+                    })
+                } else if touch != NSEventPhase::None {
+                    Some(match touch {
+                        NSEventPhase::Ended | NSEventPhase::Cancelled => {
+                            ScrollMomentumPhase::GestureEnded
+                        }
+                        _ => ScrollMomentumPhase::Gesture,
+                    })
+                } else {
+                    None
+                }
+            };
+
             self.update_modifiers(event, false);
 
             self.ivars().app_delegate.maybe_queue_device_event(DeviceEvent::MouseWheel { delta });
@@ -698,6 +738,12 @@ declare_class!(
                 delta,
                 phase,
             });
+            if let Some(phase) = scroll_momentum_phase {
+                self.queue_event(WindowEvent::ScrollMomentumPhase {
+                    device_id: DEVICE_ID,
+                    phase,
+                });
+            }
         }
 
         #[method(magnifyWithEvent:)]
